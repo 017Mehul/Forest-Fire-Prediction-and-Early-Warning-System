@@ -269,7 +269,7 @@ Set `VITE_API_URL` to the backend base URL (for example, the deployed Render ser
 
 ## 🏋️ Model Training
 
-The training script is `XGBoost_Model.py`. It sorts rows chronologically and evaluates on the latest 20% of records rather than randomly mixing future and past observations. It writes `training_metrics.json` with accuracy, ROC-AUC, average-precision PR-AUC, precision, recall, F1, confusion matrix, and the train/test date boundary. These are offline evaluation metrics, not a guarantee of live performance.
+The training script is `XGBoost_Model.py`. It targets the latest 20% of rows for a chronological holdout, moving every row at the cutoff timestamp into the test set so no timestamp is shared across partitions. It writes `training_metrics.json` with accuracy, ROC-AUC, average-precision PR-AUC, precision, recall, F1, confusion matrix, and the actual train/test boundary. A fixed-threshold offline replay (0.25, 0.50, 0.75) adds precision, recall and false alert rows per observed day. These are row-level metrics, not incident counts or warning lead times. Tune thresholds on a separate validation period, not this holdout. Previously checked-in artifacts are historical until regenerated with the updated protocol.
 
 Run it from the repository root after installing the backend requirements and providing the dataset at `final-datasets/Trihourly_Weather_Dataset.csv`:
 

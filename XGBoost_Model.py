@@ -22,6 +22,8 @@ from sklearn.metrics import (
 )
 from xgboost import XGBClassifier
 
+from wildfire_evaluation import chronological_holdout, replay_thresholds
+
 DATA_PATH = Path("final-datasets/Trihourly_Weather_Dataset.csv")
 FEATURE_COLUMNS = [
     "temperature_2m",
@@ -64,12 +66,7 @@ def main() -> None:
     if not np.isfinite(data[FEATURE_COLUMNS].to_numpy(dtype=float)).all():
         raise ValueError("Training features contain non-finite values.")
 
-    split_index = int(len(data) * 0.8)
-    if split_index <= 0 or split_index >= len(data):
-        raise ValueError("Dataset is too small for a chronological 80/20 split.")
-
-    train = data.iloc[:split_index].copy()
-    test = data.iloc[split_index:].copy()
+    train, test = chronological_holdout(data)
     if train["Wildfire_Occurrence"].nunique() < 2 or test["Wildfire_Occurrence"].nunique() < 2:
         raise ValueError(
             "Both chronological train and test partitions must contain both target classes."
@@ -96,7 +93,7 @@ def main() -> None:
     predicted_classes = calibrated_model.predict(X_test)
 
     metrics = {
-        "evaluation_protocol": "chronological_holdout_80_20",
+        "evaluation_protocol": "timestamp_grouped_chronological_holdout_target_80_20",
         "train_rows": int(len(train)),
         "test_rows": int(len(test)),
         "rows_before_cleaning": int(rows_before_cleaning),
@@ -111,7 +108,8 @@ def main() -> None:
         "f1": float(f1_score(y_test, predicted_classes, zero_division=0)),
         "confusion_matrix": confusion_matrix(y_test, predicted_classes).tolist(),
         "positive_rate_test": float(y_test.mean()),
-        "note": "Offline chronological evaluation; not a guarantee of live operational performance.",
+        "threshold_replay": replay_thresholds(test["datetime"], y_test, probabilities),
+        "note": "Offline replay; do not optimize thresholds on this holdout or interpret alert rows as incidents.",
     }
 
     results = X_test.reset_index(drop=True).copy()

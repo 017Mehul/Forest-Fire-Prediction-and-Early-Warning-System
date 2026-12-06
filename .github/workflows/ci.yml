@@ -16,6 +16,8 @@ jobs:
           python-version: "3.11"
       - name: Install dependencies
         run: pip install -r backend/requirements.txt
+      - name: Run offline evaluation tests
+        run: python -m unittest test_wildfire_evaluation.py
       - name: Run backend tests
         working-directory: backend
         run: pytest -q

@@ -2,8 +2,10 @@ name: Retrain wildfire model
 
 on:
   push:
+    branches: [main]
     paths:
       - "XGBoost_Model.py"
+      - "wildfire_evaluation.py"
       - "final-datasets/Trihourly_Weather_Dataset.csv"
       - ".github/workflows/retrain-model.yml"
 
