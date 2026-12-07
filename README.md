@@ -388,3 +388,10 @@ cannot generate incident alerts. Current-weather scoring is withheld if provider
 data is invalid, more than two hours old, or implausibly future-dated. Model results
 are not eligible for emergency alerts. Incident lead-time and geographic backtesting
 are still required before any operational alerting capability can be considered.
+
+A local candidate retrain on the checked-in trihourly CSV is recorded in
+[`docs/grouped-holdout-candidate.json`](docs/grouped-holdout-candidate.json).
+It used Python 3.12, XGBoost CPU 3.4.1, pandas 2.2.3, scikit-learn 1.8.0 and NumPy
+2.3.5. The bundled inference artifact was not replaced. The 0.5 model threshold
+had about 42.3% precision on the grouped holdout; do not promote the candidate to
+operational alerting, or use the held-out replay to select thresholds.

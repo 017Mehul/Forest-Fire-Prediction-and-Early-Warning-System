@@ -4,6 +4,7 @@ The resulting scores are offline evaluation metrics, not a guarantee of live
 operational performance. The training dataset must contain a reliable datetime
 column and both target classes in the train/test periods.
 """
+import hashlib
 import json
 from pathlib import Path
 
@@ -46,6 +47,18 @@ def main() -> None:
     if missing:
         raise ValueError(f"Training dataset is missing required columns: {missing}")
 
+    rows_before_cleaning = len(data)
+    missing_feature_rows = int(data[FEATURE_COLUMNS].isna().any(axis=1).sum())
+    if missing_feature_rows:
+        data = data.dropna(subset=FEATURE_COLUMNS).reset_index(drop=True)
+    if not np.isfinite(data[FEATURE_COLUMNS].to_numpy(dtype=float)).all():
+        raise ValueError("Training features contain non-finite values.")
+    # The public input contains an incomplete weather row with no date/time.
+    # Parse only retained feature-complete rows; fail for corrupt retained labels/timestamps.
+    if data[["date", "time", "Severity"]].isna().any().any():
+        raise ValueError("Retained weather records must include date, time, and severity.")
+    if not np.isfinite(data["Severity"].to_numpy(dtype=float)).all():
+        raise ValueError("Retained severity values must be finite.")
     data["datetime"] = pd.to_datetime(
         data["date"].astype(str) + " " + data["time"].astype(str),
         format="%m/%d/%y %H:%M:%S",
@@ -59,12 +72,6 @@ def main() -> None:
     )
     data = data.sort_values("datetime").reset_index(drop=True)
 
-    rows_before_cleaning = len(data)
-    missing_feature_rows = int(data[FEATURE_COLUMNS].isna().any(axis=1).sum())
-    if missing_feature_rows:
-        data = data.dropna(subset=FEATURE_COLUMNS).reset_index(drop=True)
-    if not np.isfinite(data[FEATURE_COLUMNS].to_numpy(dtype=float)).all():
-        raise ValueError("Training features contain non-finite values.")
 
     train, test = chronological_holdout(data)
     if train["Wildfire_Occurrence"].nunique() < 2 or test["Wildfire_Occurrence"].nunique() < 2:
@@ -94,6 +101,7 @@ def main() -> None:
 
     metrics = {
         "evaluation_protocol": "timestamp_grouped_chronological_holdout_target_80_20",
+        "dataset_sha256": hashlib.sha256(DATA_PATH.read_bytes()).hexdigest(),
         "train_rows": int(len(train)),
         "test_rows": int(len(test)),
         "rows_before_cleaning": int(rows_before_cleaning),
