@@ -381,7 +381,7 @@ No open-source license is currently specified for this repository. Add a license
 ### Operational limits
 
 The satellite review queue excludes malformed, future-dated and older-than-24-hour
-observations. It refreshes every five minutes, clears previous detections on provider
+observations. Malformed or oversized provider feeds fail closed rather than masquerading as an empty feed. It refreshes every five minutes, clears previous detections on provider
 failure, and treats the remaining detections as unconfirmed observations for human
 review. A missing feed is not an all-clear. Simulations and baseline-zone scores
 cannot generate incident alerts. Current-weather scoring is withheld if provider

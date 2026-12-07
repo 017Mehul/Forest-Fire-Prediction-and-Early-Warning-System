@@ -152,7 +152,7 @@ def test_fire_endpoint_parses_provider_detections(monkeypatch):
         def raise_for_status(self):
             return None
 
-    monkeypatch.setattr(fires.httpx, "get", lambda *args, **kwargs: FakeResponse())
+    monkeypatch.setattr(fires, "_download_csv", lambda _url: FakeResponse.text)
     response = client.get("/fires?west=-125&south=24&east=-66&north=50")
     assert response.status_code == 200
     payload = response.json()
@@ -202,3 +202,61 @@ def test_weather_data_age_blocks_prediction_before_inference(monkeypatch):
     response = client.get("/predict/current?latitude=37.5&longitude=-119.5&vegetation=60")
     assert response.status_code == 503
     assert "stale" in response.json()["detail"]
+
+
+def test_fire_feed_distinguishes_empty_and_invalid(monkeypatch):
+    import routes.fires as fires
+
+    monkeypatch.setenv("FIRMS_MAP_KEY", "test-key")
+    monkeypatch.setattr(fires, "utc_now", lambda: datetime(2026, 10, 10, 11, 0, tzinfo=timezone.utc))
+    header = "latitude,longitude,confidence,frp,acq_date,acq_time,satellite\n"
+    for text in ("Temporary upstream error", header + "bad,formed,row\n"):
+        monkeypatch.setattr(fires, "_download_csv", lambda _url: text)
+        response = client.get("/fires")
+        assert response.status_code == 502
+        assert "detections" not in response.json()
+
+    monkeypatch.setattr(fires, "_download_csv", lambda _url: header)
+    response = client.get("/fires")
+    assert response.status_code == 200
+    assert response.json()["detections"] == []
+
+
+def test_fire_feed_does_not_silently_truncate(monkeypatch):
+    import routes.fires as fires
+
+    monkeypatch.setenv("FIRMS_MAP_KEY", "test-key")
+    monkeypatch.setattr(fires, "MAX_FEED_ROWS", 1)
+    monkeypatch.setattr(fires, "_download_csv", lambda _: (
+        "latitude,longitude,confidence,frp,acq_date,acq_time\n"
+        + "37.5,-119.5,h,12.4,2026-10-10,1015\n" * 2
+    ))
+    assert client.get("/fires").status_code == 502
+
+
+def test_fire_feed_bounds_download(monkeypatch):
+    from contextlib import contextmanager
+    import pytest
+    import routes.fires as fires
+
+    stopped = []
+    @contextmanager
+    def stream(*args, **kwargs):
+        class Response:
+            def raise_for_status(self):
+                pass
+
+            def iter_bytes(self, *, chunk_size):
+                yield b"123"
+                yield b"45"
+                raise AssertionError("Oversized feed must stop before additional reads")
+        try:
+            yield Response()
+        finally:
+            stopped.append(True)
+
+    monkeypatch.setattr(fires, "MAX_FEED_BYTES", 4)
+    monkeypatch.setattr(fires.httpx, "stream", stream)
+    with pytest.raises(ValueError, match="size limit"):
+        fires._download_csv("https://example.invalid")
+    assert stopped == [True]
