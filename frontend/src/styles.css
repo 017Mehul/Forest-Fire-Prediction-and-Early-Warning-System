@@ -1877,7 +1877,7 @@ body {
   content: "";
   position: absolute;
   inset: 0;
-  background: url("/forest-texture.jpg") center / cover no-repeat;
+  background: radial-gradient(ellipse at center, #394a39, #17241e);
   opacity: 0.15;
   pointer-events: none;
   z-index: 0;

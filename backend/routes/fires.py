@@ -6,9 +6,12 @@ browser. If the key is missing or the provider fails, return an explicit error.
 import csv
 import io
 import os
+import math
 
 import httpx
 from fastapi import APIRouter, HTTPException, Query
+
+from services.freshness import FIRMS_MAX_AGE, is_fresh, parse_firms_utc, utc_now
 
 router = APIRouter(prefix="/fires", tags=["Satellite Fire Detections"])
 FIRMS_BASE_URL = "https://firms.modaps.eosdis.nasa.gov/api/area/csv"
@@ -37,32 +40,40 @@ def get_fire_detections(
     except (httpx.HTTPError, csv.Error, ValueError):
         raise HTTPException(status_code=502, detail="NASA FIRMS is temporarily unavailable or returned invalid data")
 
+    now = utc_now()
     detections = []
+    stale_or_invalid = 0
     for row in rows[:5000]:
         try:
             lat = float(row["latitude"])
             lon = float(row["longitude"])
             confidence = row.get("confidence", "")
             frp = float(row.get("frp") or 0)
-            if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+            timestamp = parse_firms_utc(row.get("acq_date", ""), row.get("acq_time", ""))
+            if not is_fresh(timestamp, now=now, max_age=FIRMS_MAX_AGE) or not math.isfinite(frp):
+                stale_or_invalid += 1
+                continue
+            if not (south <= lat <= north and west <= lon <= east):
                 continue
             detections.append({
                 "latitude": lat,
                 "longitude": lon,
                 "confidence": confidence,
                 "frp": frp,
-                "acquired_at": f'{row.get("acq_date", "")}T{row.get("acq_time", "")}',
+                "acquired_at": timestamp.isoformat(),
                 "satellite": row.get("satellite"),
                 "source": "NASA FIRMS VIIRS NOAA-21 NRT",
             })
         except (KeyError, TypeError, ValueError):
+            stale_or_invalid += 1
             continue
 
     return {
         "source": "NASA FIRMS VIIRS NOAA-21 NRT",
         "live": True,
-        "retrieved_at": __import__("datetime").datetime.now(__import__("datetime").timezone.utc).isoformat(),
+        "retrieved_at": now.isoformat(),
         "count": len(detections),
+        "stale_or_invalid_rows": stale_or_invalid,
         "detections": detections,
         "disclaimer": "Satellite hotspot detections are not proof of an active wildfire and are not official emergency warnings.",
     }

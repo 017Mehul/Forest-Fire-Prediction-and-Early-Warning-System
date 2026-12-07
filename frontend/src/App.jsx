@@ -39,6 +39,7 @@ function App() {
   const [selectedLocation, setSelectedLocation] = useState(null);
   const [zones,        setZones]       = useState([]);
   const [heatmapData,  setHeatmapData] = useState([]);
+  const [satelliteError, setSatelliteError] = useState(false);
   const [dataLoading,  setDataLoading] = useState(true);
 
   // ── load zones + heatmap once on mount ──────────────────────────
@@ -46,6 +47,7 @@ function App() {
     if (!BASE_URL) {
       setZones([]);
       setHeatmapData([]);
+      setSatelliteError(true);
       setDataLoading(false);
       return;
     }
@@ -55,19 +57,32 @@ function App() {
       .then(data => setZones(Array.isArray(data) ? data : (data.zones || [])))
       .catch(() => setZones([]));
 
-    // Real NASA FIRMS detections are only available when FIRMS_MAP_KEY is configured server-side.
-    fetch(`${BASE_URL}/fires`)
-      .then(r => r.ok ? r.json() : Promise.reject(new Error("satellite fire data unavailable")))
-      .then(data => {
-        const detections = Array.isArray(data.detections) ? data.detections : [];
-        setHeatmapData(detections.map(item => [
-          item.latitude,
-          item.longitude,
-          Math.max(0.1, Math.min(1, Number(item.frp || 0) / 100)),
-        ]));
-      })
-      .catch(() => setHeatmapData([]))
-      .finally(() => setDataLoading(false));
+    let active = true;
+    let request;
+    async function refreshDetections() {
+      request?.abort();
+      request = new AbortController();
+      try {
+        const result = await fetch(`${BASE_URL}/fires`, { cache: "no-store", signal: request.signal });
+        if (!result.ok) throw new Error("Satellite feed unavailable");
+        const payload = await result.json();
+        if (active) {
+          if (!Array.isArray(payload.detections)) throw new Error("Invalid satellite result");
+          setHeatmapData(payload.detections);
+          setSatelliteError(false);
+        }
+      } catch (error) {
+        if (active && error.name !== "AbortError") {
+          setHeatmapData([]);
+          setSatelliteError(true);
+        }
+      } finally {
+        if (active) setDataLoading(false);
+      }
+    }
+    refreshDetections();
+    const refresh = setInterval(refreshDetections, 5 * 60 * 1000);
+    return () => { active = false; clearInterval(refresh); request?.abort(); };
   }, []);
 
   // ── computed dashboard metrics ───────────────────────────────────
@@ -91,99 +106,26 @@ function App() {
     loading: dataLoading,
   };
 
-  // Build transparent, source-labelled alerts from baseline risk zones and FIRMS detections.
-  // Baseline-zone alerts are estimates, not confirmed incidents or official warnings.
+  // Only freshly fetched satellite observations can enter the review queue.
+  // Simulations and baseline scores are never shown as incident alerts.
   useEffect(() => {
-    const now = new Date().toLocaleTimeString();
-    const zoneAlerts = zones
-      .filter(zone => Number(zone.risk ?? zone.risk_score ?? 0) > 75)
-      .map(zone => {
-        const score = Number(zone.risk ?? zone.risk_score ?? 0);
-        return {
-          id: `baseline-zone-${zone.id ?? zone.name}`,
-          type: score >= 90 ? "HIGH" : "MEDIUM",
-          message: `Baseline environmental risk score ${score}/100 in ${zone.name}`,
-          location: zone.name,
-          riskScore: score,
-          riskLevel: score >= 90 ? "Critical" : "High",
-          score,
-          time: now,
-          status: score > 90 ? "ESCALATED" : "ACTIVE",
-          autoEscalated: score > 90,
-          zoomTarget: zone.center ?? { lat: zone.lat, lng: zone.lng },
-          source: "Static baseline zone",
-          disclaimer: "Bundled demonstration data; not a live observation or official emergency alert.",
-        };
-      });
-
-    const detectionAlerts = heatmapData.length > 0 ? [{
-      id: "firms-detections",
-      type: "MEDIUM",
-      message: `${heatmapData.length} NASA FIRMS satellite detection(s) reported; detections are unverified`,
+    const newest = heatmapData.reduce((latest, item) =>
+      !latest || item.acquired_at > latest.acquired_at ? item : latest, null);
+    if (!newest) {
+      setLiveAlerts([]);
+      return;
+    }
+    const id = `firms:${newest.acquired_at}:${newest.latitude}:${newest.longitude}`;
+    setLiveAlerts(previous => [{
+      id, source: "NASA FIRMS", type: "MEDIUM",
+      message: `${heatmapData.length} recent satellite thermal detection(s) for review. Fires are not confirmed.`,
       location: "Configured NASA FIRMS query region",
-      riskScore: null,
-      riskLevel: "Unclassified",
-      score: 0,
-      time: now,
-      status: "ACTIVE",
-      zoomTarget: null,
-      source: "NASA FIRMS",
-      disclaimer: "Satellite thermal detections can include false positives and are not confirmed incidents or official emergency alerts.",
-    }] : [];
+      score: 0, time: new Date(newest.acquired_at).toLocaleTimeString(),
+      status: previous.find(alert => alert.id === id)?.status ?? "ACTIVE",
+      zoomTarget: { lat: newest.latitude, lng: newest.longitude },
+    }]);
+  }, [heatmapData]);
 
-    setLiveAlerts(previous => {
-      const predictionAlerts = previous.filter(alert => alert.fromPrediction);
-      const preservedStatuses = new Map(previous.map(alert => [alert.id, alert]));
-      const generated = [...zoneAlerts, ...detectionAlerts].map(alert => {
-        const previousAlert = preservedStatuses.get(alert.id);
-        return previousAlert
-          ? { ...alert, status: previousAlert.status, time: previousAlert.time }
-          : alert;
-      });
-      return [...predictionAlerts, ...generated].slice(0, 30);
-    });
-  }, [zones, heatmapData]);
-
-  // ── auto-escalate alerts with risk_score > 90 ───────────────────
-  useEffect(() => {
-    setLiveAlerts(prev =>
-      prev.map(a => {
-        if (a.status === "ACTIVE" && (a.score ?? 0) > 90) {
-          // State transition is reflected in the UI; avoid logging alert details.
-          return { ...a, status: "ESCALATED", autoEscalated: true };
-        }
-        return a;
-      })
-    );
-  }, [zones, heatmapData]);
-
-  // ── prediction → alert loop ──────────────────────────────────────
-  const handlePredictionAlert = useCallback(({ score, temperature, humidity, wind, vegetation }) => {
-    if (score < 75) return;
-    const id = `prediction-${Date.now()}`;
-    const newAlert = {
-      id,
-      type: "HIGH",
-      message: `High environmental risk score ${score}/100 from user-entered simulation inputs.`,
-      location: "Simulation Zone",
-      source: "User-entered simulation",
-      disclaimer: "Simulation output only; not a live observation or official warning.",
-      time: new Date().toLocaleTimeString(),
-      score,
-      status: score > 90 ? "ESCALATED" : "ACTIVE",
-      autoEscalated: score > 90,
-      zoomTarget: null,
-      fromPrediction: true,
-    };
-    setLiveAlerts(prev => [newAlert, ...prev].slice(0, 15));
-  }, []);
-
-  const handleAlert = useCallback((alert) => {
-    setLiveAlerts(prev => {
-      const withoutDuplicate = alert.id ? prev.filter(item => item.id !== alert.id) : prev;
-      return [alert, ...withoutDuplicate].slice(0, 30);
-    });
-  }, []);
   const acknowledgeAlert = useCallback((id) => {
     setLiveAlerts(prev =>
       prev.map(a => a.id === id ? { ...a, status: "ACKNOWLEDGED" } : a)
@@ -198,23 +140,6 @@ function App() {
     );
   }, []);
 
-  // ── reactivate acknowledged alerts if risk crosses threshold ─────
-  useEffect(() => {
-    if (!zones.length) return;
-    setLiveAlerts(prev =>
-      prev.map(alert => {
-        if (alert.status !== "ACKNOWLEDGED") return alert;
-        const zone = zones.find(z => z.name === alert.location);
-        if (!zone) return alert;
-        const newScore = zone.risk ?? 0;
-        if (newScore > 75 && alert.score <= 75) {
-          return { ...alert, score: newScore, status: "ACTIVE", type: "HIGH", time: new Date().toLocaleTimeString() };
-        }
-        return { ...alert, score: newScore };
-      })
-    );
-  }, [zones]);
-
   const handleViewOnMap = useCallback((alert) => {
     const target = alert.zoomTarget ?? (alert.lat && alert.lng ? { lat: alert.lat, lng: alert.lng } : null);
     setZoomTarget(target);
@@ -225,13 +150,13 @@ function App() {
   let page;
   switch (activePage) {
     case "fire-risk-map":
-      page = <FireRiskMap onNavigate={setActivePage} onAlert={handleAlert} zoomTarget={zoomTarget} selectedLocation={selectedLocation} onClearLocation={() => setSelectedLocation(null)} />;
+      page = <FireRiskMap onNavigate={setActivePage} zoomTarget={zoomTarget} selectedLocation={selectedLocation} onClearLocation={() => setSelectedLocation(null)} />;
       break;
     case "prediction-panel":
-      page = <PredictionPanel onNavigate={setActivePage} onPredictionAlert={handlePredictionAlert} />;
+      page = <PredictionPanel onNavigate={setActivePage} />;
       break;
     case "alert-system":
-      page = <AlertSystem onNavigate={setActivePage} liveAlerts={liveAlerts} onViewOnMap={handleViewOnMap} acknowledgeAlert={acknowledgeAlert} escalateAlert={escalateAlert} />;
+      page = <AlertSystem onNavigate={setActivePage} liveAlerts={liveAlerts} onViewOnMap={handleViewOnMap} acknowledgeAlert={acknowledgeAlert} escalateAlert={escalateAlert} satelliteError={satelliteError} />;
       break;
     default:
       page = <DashboardHome onNavigate={setActivePage} liveAlerts={liveAlerts} metrics={metrics} />;
@@ -239,29 +164,7 @@ function App() {
 
   return (
     <AppErrorBoundary>
-      {/* Global alert banner — visible on all pages when HIGH alert fires */}
-      {liveAlerts.some(a => a.type === "HIGH" && (a.status === "ACTIVE" || a.status === "ESCALATED")) && activePage !== "alert-system" && (
-        <div
-          className="global-alert-banner"
-          onClick={() => setActivePage("alert-system")}
-          style={{
-            position: "fixed", top: 0, left: 0, right: 0, zIndex: 9999,
-            background: liveAlerts.some(a => a.status === "ESCALATED") ? "#7a0000" : "#c91f1f",
-            color: "#fff", textAlign: "center",
-            padding: "10px 16px", fontWeight: 800, fontSize: 12,
-            letterSpacing: "0.1em", cursor: "pointer",
-            boxShadow: "0 2px 12px rgba(180,20,20,0.5)",
-          }}
-        >
-          {liveAlerts.some(a => a.status === "ESCALATED")
-            ? `🚨 ESCALATED: ${liveAlerts.find(a => a.status === "ESCALATED")?.message} — Click to view`
-            : `🚨 ${liveAlerts.find(a => a.type === "HIGH" && a.status === "ACTIVE")?.message} — Click to view Alert System`
-          }
-        </div>
-      )}
-      <div style={{ paddingTop: liveAlerts.some(a => a.type === "HIGH" && (a.status === "ACTIVE" || a.status === "ESCALATED")) && activePage !== "alert-system" ? 38 : 0 }}>
-        {page}
-      </div>
+      {page}
     </AppErrorBoundary>
   );
 }

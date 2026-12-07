@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 import sys
 from pathlib import Path
 
@@ -43,6 +44,8 @@ def test_heatmap_does_not_fabricate_data_when_source_missing(monkeypatch):
 def test_weather_returns_live_provider_data(monkeypatch):
     import routes.weather as weather
 
+    monkeypatch.setattr(weather, "utc_now", lambda: datetime(2026, 10, 10, 10, 30, tzinfo=timezone.utc))
+
     class FakeResponse:
         def raise_for_status(self):
             return None
@@ -51,7 +54,8 @@ def test_weather_returns_live_provider_data(monkeypatch):
             return {
                 "latitude": 37.5,
                 "longitude": -119.5,
-                "timezone": "America/Los_Angeles",
+                "timezone": "GMT",
+                "utc_offset_seconds": 0,
                 "current_units": {},
                 "current": {
                     "time": "2026-10-10T10:00",
@@ -112,6 +116,7 @@ def test_current_prediction_uses_weather_provider(monkeypatch):
     payload = response.json()
     assert payload["data_quality"] == "live_weather_partial_inputs"
     assert payload["weather_timestamp"] == weather_payload["time"]
+    assert payload["alert_eligible"] is False
     assert payload["inputs"]["weather"]["surface_pressure"] == 990.0
 
 
@@ -139,9 +144,10 @@ def test_fire_endpoint_parses_provider_detections(monkeypatch):
     import routes.fires as fires
 
     monkeypatch.setenv("FIRMS_MAP_KEY", "test-key")
+    monkeypatch.setattr(fires, "utc_now", lambda: datetime(2026, 10, 10, 11, 0, tzinfo=timezone.utc))
 
     class FakeResponse:
-        text = "latitude,longitude,confidence,frp,acq_date,acq_time,satellite\n37.5,-119.5,h,12.4,2026-10-10,1015,N21\n"
+        text = "latitude,longitude,confidence,frp,acq_date,acq_time,satellite\n37.5,-119.5,h,12.4,2026-10-10,1015,N21\n37.5,-119.5,h,12.4,2026-10-09,1015,N21\n"
 
         def raise_for_status(self):
             return None
@@ -154,6 +160,8 @@ def test_fire_endpoint_parses_provider_detections(monkeypatch):
     assert payload["count"] == 1
     assert payload["detections"][0]["latitude"] == 37.5
     assert payload["detections"][0]["confidence"] == "h"
+    assert payload["detections"][0]["acquired_at"] == "2026-10-10T10:15:00+00:00"
+    assert payload["stale_or_invalid_rows"] == 1
 
 
 def test_api_responses_include_security_headers():
@@ -167,3 +175,30 @@ def test_api_responses_include_security_headers():
 
 def test_api_docs_are_disabled_by_default():
     assert client.get("/docs").status_code == 404
+
+
+def test_weather_data_age_blocks_prediction_before_inference(monkeypatch):
+    import routes.weather as weather
+    import routes.predict as prediction
+    monkeypatch.setattr(weather, "utc_now", lambda: datetime(2026, 10, 10, 12, 0, tzinfo=timezone.utc))
+
+    class FakeResponse:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"utc_offset_seconds": 0, "current": {
+                "time": "2026-10-10T08:00",
+                "temperature_2m": 30, "relative_humidity_2m": 20,
+                "precipitation": 0, "surface_pressure": 1000,
+                "cloud_cover": 10, "wind_speed_10m": 20,
+            }}
+
+    monkeypatch.setattr(weather.httpx, "get", lambda *args, **kwargs: FakeResponse())
+    def model_must_not_run(**kwargs):
+        raise AssertionError("stale data must never reach the model")
+
+    monkeypatch.setattr(prediction, "predict_fire_risk", model_must_not_run)
+    response = client.get("/predict/current?latitude=37.5&longitude=-119.5&vegetation=60")
+    assert response.status_code == 503
+    assert "stale" in response.json()["detail"]

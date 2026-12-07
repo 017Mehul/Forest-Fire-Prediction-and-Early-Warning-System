@@ -75,6 +75,7 @@ def predict_fire_risk(temperature: float, humidity: float, wind: float, vegetati
         "risk_level": _to_risk_level(final_score),
         "model": "calibrated_xgboost_plus_environmental_rules",
         "inputs": {"temperature": temperature, "humidity": humidity, "wind": wind, "vegetation": vegetation},
+        "alert_eligible": False,
         "data_quality": "live_weather_partial_inputs" if weather else "partial_environmental_inputs",
         "weather_source": "Open-Meteo" if weather else None,
         "disclaimer": "Risk score is an engineering estimate and is not an official emergency warning probability. Soil features remain estimated proxies.",

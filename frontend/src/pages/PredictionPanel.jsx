@@ -20,14 +20,14 @@ function computeContributions(temperature, humidity, wind, vegetation) {
   };
 }
 
-function insightText(score, humidity) {
+function insightText(score) {
   if (score === null) return `Adjust the environmental inputs and run a prediction. This score is an engineering estimate, not an official warning.`;
-  if (score > 75)  return "Extreme heat, low humidity, and strong winds are driving critical wildfire risk.";
+  if (score > 75)  return "The submitted inputs produced a high simulation score. No live incident, fuel load, or spread rate was measured.";
   if (score >= 40) return `Dry conditions can increase environmental fire risk. This score is an engineering estimate and should be interpreted with current local conditions.`;
   return "The calculated environmental risk score is relatively low. Continue using authoritative local fire and weather information.";
 }
 
-export default function PredictionPanel({ onNavigate, onPredictionAlert }) {
+export default function PredictionPanel({ onNavigate }) {
   const [temperature, setTemperature] = useState(32);
   const [humidity,    setHumidity]    = useState(14);
   const [wind,        setWind]        = useState(28);
@@ -37,7 +37,6 @@ export default function PredictionPanel({ onNavigate, onPredictionAlert }) {
   const [riskLevel, setRiskLevel] = useState("");
   const [loading,   setLoading]   = useState(false);
   const [apiError,  setApiError]  = useState("");
-  const [alertGenerated, setAlertGenerated] = useState(false);
   const [selectedModel, setSelectedModel] = useState("xgboost");
   const [displayScore, setDisplayScore] = useState(0);
 
@@ -86,7 +85,8 @@ export default function PredictionPanel({ onNavigate, onPredictionAlert }) {
   async function runPrediction() {
     setLoading(true);
     setApiError("");
-    setAlertGenerated(false);
+    setRiskScore(null);
+    setRiskLevel("");
     try {
       if (!API) throw new Error("Backend URL is not configured. Set VITE_API_URL for this deployment.");
       const res = await fetch(API, {
@@ -100,11 +100,6 @@ export default function PredictionPanel({ onNavigate, onPredictionAlert }) {
       const score = Math.round(Math.max(0, Math.min(100, data.risk_score)));
       setRiskScore(score);
       setRiskLevel(data.risk_level ?? "");
-      // prediction → alert loop
-      if (score >= 75) {
-        onPredictionAlert?.({ score, temperature, humidity, wind, vegetation });
-        setAlertGenerated(true);
-      }
     } catch (err) {
       setApiError(err instanceof Error ? err.message : "Prediction unavailable");
     } finally {
@@ -131,28 +126,8 @@ export default function PredictionPanel({ onNavigate, onPredictionAlert }) {
         <section className="prediction-wrap">
           <style>{`@keyframes fadeIn { from{opacity:0;transform:translateY(-6px)} to{opacity:1;transform:translateY(0)} }`}</style>
           {isExtreme && (
-            <div className="prediction-alert-banner">⚠ EXTREME WEATHER CONDITIONS DETECTED</div>
+            <div className="prediction-alert-banner">High-risk simulation inputs. This is not a live warning.</div>
           )}
-          {alertGenerated && (
-            <div style={{
-              background: "linear-gradient(90deg,#7a0000,#c91f1f)",
-              color: "#fff", borderRadius: 10, padding: "10px 18px",
-              fontWeight: 800, fontSize: 12, letterSpacing: "0.08em",
-              marginBottom: 14, display: "flex", alignItems: "center", gap: 10,
-              boxShadow: "0 2px 12px rgba(180,20,20,0.35)",
-              animation: "fadeIn 0.4s ease both",
-            }}>
-              <span style={{ fontSize: 16 }}>⚠</span>
-              High estimated risk detected — an in-app alert was added to the Alert System
-              <button
-                onClick={() => onNavigate("alert-system")}
-                style={{ marginLeft: "auto", border: "1px solid rgba(255,255,255,0.5)", borderRadius: 6, background: "rgba(255,255,255,0.15)", color: "#fff", fontWeight: 700, fontSize: 11, padding: "4px 10px", cursor: "pointer" }}
-              >
-                View Alerts →
-              </button>
-            </div>
-          )}
-
           <div className="prediction-header">
             <span className="engine-tag">CALIBRATED XGBOOST + ENVIRONMENTAL RULES</span>
             <h2>Prediction Panel</h2>
@@ -401,7 +376,7 @@ export default function PredictionPanel({ onNavigate, onPredictionAlert }) {
                 </div>
 
                 {/* Body text */}
-                <p className="mi-body">{insightText(riskScore, humidity)}</p>
+                <p className="mi-body">{insightText(riskScore)}</p>
 
                 {/* Sub-cards */}
                 <div className="mi-sub-grid">
@@ -413,7 +388,7 @@ export default function PredictionPanel({ onNavigate, onPredictionAlert }) {
                       FUEL LOAD
                     </div>
                     <strong className="mi-sub-value">
-                      {isExtreme ? "Extreme Dryspell" : riskScore !== null && riskScore >= 40 ? "Critical Level" : "Moderate"}
+                      Not measured
                     </strong>
                   </div>
                   <div className="mi-sub-card">
@@ -424,7 +399,7 @@ export default function PredictionPanel({ onNavigate, onPredictionAlert }) {
                       SPREAD RATE
                     </div>
                     <strong className="mi-sub-value">
-                      {isExtreme ? "Critical (E5+)" : riskScore !== null && riskScore >= 40 ? "Rapid (E4)" : "Slow (E2)"}
+                      Not measured
                     </strong>
                   </div>
                 </div>

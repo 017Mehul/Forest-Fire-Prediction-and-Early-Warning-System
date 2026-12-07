@@ -36,6 +36,7 @@ def predict_from_current_weather(
         )
         result["weather_timestamp"] = weather_payload["time"]
         result["coordinates"] = weather_payload["coordinates"]
+        result["alert_eligible"] = False
         return result
     except FileNotFoundError:
         raise HTTPException(status_code=503, detail="Prediction model is unavailable")

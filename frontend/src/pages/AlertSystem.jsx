@@ -4,7 +4,7 @@ import SystemStatus from "../components/SystemStatus";
 
 const ALERT_STYLES = {
   HIGH:   { bg: "#c91f1f", border: "#ff4444", label: "HIGH ALERT" },
-  MEDIUM: { bg: "#b85c00", border: "#ff8c00", label: "MODERATE ALERT" },
+  MEDIUM: { bg: "#b85c00", border: "#ff8c00", label: "THERMAL DETECTION" },
   LOW:    { bg: "#1a6b2e", border: "#2ecc71", label: "LOW ALERT" },
 };
 
@@ -52,9 +52,7 @@ function getAIInsight(score, alert) {
   return "Conditions within normal range. Continued monitoring advised.";
 }
 
-export default function AlertSystem({ onNavigate, liveAlerts = [], onViewOnMap, acknowledgeAlert, escalateAlert }) {
-  const audioRef    = useRef(null);
-  const prevHighRef = useRef(false);
+export default function AlertSystem({ onNavigate, liveAlerts = [], onViewOnMap, acknowledgeAlert, escalateAlert, satelliteError = false }) {
   const newestRef   = useRef(null);
   const [toast, setToast]       = useState(null);
   const [eventLog, setEventLog] = useState([]);
@@ -64,21 +62,6 @@ export default function AlertSystem({ onNavigate, liveAlerts = [], onViewOnMap, 
   };
 
   const showToast = (msg) => setToast(msg);
-
-  // sound on new ACTIVE HIGH
-  useEffect(() => {
-    const hasHigh = liveAlerts.some(a => a.type === "HIGH" && a.status === "ACTIVE");
-    if (hasHigh && !prevHighRef.current) {
-      try {
-        if (!audioRef.current) {
-          audioRef.current = new Audio("https://actions.google.com/sounds/v1/alarms/beep_short.ogg");
-          audioRef.current.volume = 0.5;
-        }
-        audioRef.current.play().catch(() => {});
-      } catch (_) {}
-    }
-    prevHighRef.current = hasHigh;
-  }, [liveAlerts]);
 
   // log new alerts
   useEffect(() => {
@@ -157,7 +140,8 @@ export default function AlertSystem({ onNavigate, liveAlerts = [], onViewOnMap, 
             </div>
           </div>
 
-          {/* ── Live alerts ── */}
+          {satelliteError && <p role="status">Satellite feed unavailable. Previous detections are cleared; this does not mean the area is clear.</p>}
+          {/* ── Satellite review queue ── */}
           {sorted.length > 0 && (
             <div style={{ marginBottom: 20 }}>
               {sorted.map((alert, i) => {
@@ -306,13 +290,7 @@ export default function AlertSystem({ onNavigate, liveAlerts = [], onViewOnMap, 
               const score = primary.riskScore ?? primary.score ?? 0;
               return (
                 <article className="primary-alert">
-                  <div className="terrain">
-                    <img
-                      src="https://lh3.googleusercontent.com/aida-public/AB6AXuC8_kB639xDUACETJtEnR1Fzhiuiqx_TOmb28Vay8A8JzKMGDhCt58jIDH_o94gn1SceJlel7VLfv4cpFjURvDLZf-pdLH_-5Yl0fMAlAd7NptjAvdgCrgRfTyvAdQYqTyEWH1RrxwSaxTG67oYSVjgjSAxLGQSA7bw-Sh_oQKToDesfCJKtLgedN4LduP4w-iff2nUuYyI6GfwzOz_cvOwBdvvTldsa_oqKDDU_Yk4gntnnKeSpaKlv01IGD3mm16M07sjmKW33rw"
-                      alt="Satellite thermal view of high-risk fire zone"
-                      style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
-                    />
-                  </div>
+                  <div className="terrain" aria-hidden="true" />
                   <div className="primary-content">
                     <div className="primary-heading">
                       <span>{ALERT_STYLES[primary.type]?.label ?? "ALERT"}</span>
